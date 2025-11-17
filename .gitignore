@@ -1,0 +1,25 @@
+.vscode
+.ruff_cache
+__pycache__/
+figure.png
+unitree_sdk2_python/
+unitree_lerobot.egg-info
+
+cam_high.jpg
+cam_right_wrist.jpg
+cam_left_wrist.jpg
+data/
+./data
+
+# macOS
+.DS_Store
+**/.DS_Store
+
+# Exclude bundled LeRobot source (tracked in upstream repo)
+unitree_lerobot/lerobot/
+
+# Test artifacts (large files, not needed in repo)
+unitree_lerobot/lerobot/tests/artifacts/
+
+# Robot model assets (large STL files, not needed in repo)
+unitree_lerobot/eval_robot/assets/
