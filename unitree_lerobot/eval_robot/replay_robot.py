@@ -10,10 +10,12 @@
         --repo_id=unitreerobotics/G1_Dex3_ToastedBread_Dataset \
         --root="" \
         --episodes=0 \
-        --frequency=30 \
+        --num-loops=3 \
+        --frequency=15 \
         --arm="G1_29" \
         --ee="dex3" \
-        --visualization=false
+        --visualization=false \
+        --motion=true
 """
 
 import time
@@ -84,82 +86,87 @@ def replay_main(cfg: EvalRealConfig):
     actions = dataset.hf_dataset.select_columns("action")
 
     # ===== 步骤4: 获取初始姿态 =====
-    # 获取该episode的第一帧索引
     from_idx = dataset.episode_data_index["from"][0].item()
     step = dataset[from_idx]
-    # 提取初始手臂姿态（前14维：双臂关节角度）
     init_left_arm_pose = step["observation.state"][:14].cpu().numpy()
 
     # ===== 步骤5: 等待用户确认开始 =====
+    if cfg.num_loops < 1:
+        raise ValueError(f"num_loops must be >= 1, got {cfg.num_loops}")
+
     user_input = input("Please enter the start signal (enter 's' to start the subsequent program):")
     if user_input.lower() == "s":
-        # 将机器人移动到数据采集时的初始姿态
-        logger_mp.info("Initializing robot to starting pose...")
-        # 使用IK求解器计算关节力矩（用于力矩控制模式）
-        tau = arm_ik.solve_tau(init_left_arm_pose)
-        # 控制双臂移动到初始位置
-        arm_ctrl.ctrl_dual_arm(init_left_arm_pose, tau)
-        # 等待1秒让机器人稳定到初始姿态
-        time.sleep(1)
-        
-        # ===== 步骤6: 主回放循环 =====
-        # 遍历数据集中的每一帧动作
-        for idx in range(dataset.num_frames):
-            loop_start_time = time.perf_counter()
+        for loop_idx in range(cfg.num_loops):
+            logger_mp.info(f"Initializing robot to starting pose (loop {loop_idx + 1}/{cfg.num_loops})...")
+            tau = arm_ik.solve_tau(init_left_arm_pose)
+            arm_ctrl.ctrl_dual_arm(init_left_arm_pose, tau)
+            time.sleep(1)
 
-            # 初始化末端执行器状态为空数组
-            left_ee_state = right_ee_state = np.array([])
-            # 获取当前帧的动作数据并转换为numpy数组
-            action_np = actions[idx]["action"].numpy()
+            logger_mp.info(f"Starting replay loop {loop_idx + 1}/{cfg.num_loops}")
+            # ===== 步骤6: 主回放循环 =====
+            for idx in range(dataset.num_frames):
+                loop_start_time = time.perf_counter()
 
-            # --- 执行手臂动作 ---
-            # 提取手臂动作（前arm_dof维）
-            arm_action = action_np[:arm_dof]
-            # 计算关节力矩
-            tau = arm_ik.solve_tau(arm_action)
-            # 通过DDS发送控制指令到机器人
-            arm_ctrl.ctrl_dual_arm(arm_action, tau)
-            logger_mp.info(f"arm_action {arm_action}, tau {tau}")
+                # 初始化末端执行器状态为空数组
+                left_ee_state = right_ee_state = np.array([])
+                # 获取当前帧的动作数据并转换为numpy数组
+                action_np = actions[idx]["action"].numpy()
 
-            # --- 执行末端执行器动作（如果配置了末端执行器）---
-            if cfg.ee:
-                # 计算末端执行器动作的起始索引（手臂动作之后）
-                ee_action_start_idx = arm_dof
-                # 提取左手末端执行器动作（接下来的ee_dof维）
-                left_ee_action = action_np[ee_action_start_idx : ee_action_start_idx + ee_dof]
-                # 提取右手末端执行器动作（再接下来的ee_dof维）
-                right_ee_action = action_np[ee_action_start_idx + ee_dof : ee_action_start_idx + 2 * ee_dof]
-                logger_mp.info(f"EE Action: left {left_ee_action}, right {right_ee_action}")
+                # --- 执行手臂动作 ---
+                # 提取手臂动作（前arm_dof维）
+                arm_action = action_np[:arm_dof]
+                # 计算关节力矩
+                tau = arm_ik.solve_tau(arm_action)
+                # 通过DDS发送控制指令到机器人
+                arm_ctrl.ctrl_dual_arm(arm_action, tau)
+                logger_mp.info(f"arm_action {arm_action}, tau {tau}")
 
-                # 从共享内存读取末端执行器当前状态（用于可视化）
-                # 使用锁保证多进程安全
-                with ee_shared_mem["lock"]:
-                    full_state = np.array(ee_shared_mem["state"][:])
-                    left_ee_state = full_state[:ee_dof]
-                    right_ee_state = full_state[ee_dof:]
+                # --- 执行末端执行器动作（如果配置了末端执行器）---
+                if cfg.ee:
+                    # 计算末端执行器动作的起始索引（手臂动作之后）
+                    ee_action_start_idx = arm_dof
+                    # 提取左手末端执行器动作（接下来的ee_dof维）
+                    left_ee_action = action_np[ee_action_start_idx : ee_action_start_idx + ee_dof]
+                    # 提取右手末端执行器动作（再接下来的ee_dof维）
+                    right_ee_action = action_np[ee_action_start_idx + ee_dof : ee_action_start_idx + 2 * ee_dof]
+                    logger_mp.info(f"EE Action: left {left_ee_action}, right {right_ee_action}")
 
-                # 将末端执行器动作写入共享内存
-                if isinstance(ee_shared_mem["left"], SynchronizedArray):
-                    # 多维末端执行器（如Dex3）使用数组
-                    ee_shared_mem["left"][:] = to_list(left_ee_action)
-                    ee_shared_mem["right"][:] = to_list(right_ee_action)
-                elif hasattr(ee_shared_mem["left"], "value") and hasattr(ee_shared_mem["right"], "value"):
-                    # 单维末端执行器（如Dex1夹爪）使用标量值
-                    ee_shared_mem["left"].value = to_scalar(left_ee_action)
-                    ee_shared_mem["right"].value = to_scalar(right_ee_action)
+                    # 从共享内存读取末端执行器当前状态（用于可视化）
+                    # 使用锁保证多进程安全
+                    with ee_shared_mem["lock"]:
+                        full_state = np.array(ee_shared_mem["state"][:])
+                        left_ee_state = full_state[:ee_dof]
+                        right_ee_state = full_state[ee_dof:]
 
+                    # 将末端执行器动作写入共享内存
+                    if isinstance(ee_shared_mem["left"], SynchronizedArray):
+                        # 多维末端执行器（如Dex3）使用数组
+                        ee_shared_mem["left"][:] = to_list(left_ee_action)
+                        ee_shared_mem["right"][:] = to_list(right_ee_action)
+                    elif hasattr(ee_shared_mem["left"], "value") and hasattr(ee_shared_mem["right"], "value"):
+                        # 单维末端执行器（如Dex1夹爪）使用标量值
+                        ee_shared_mem["left"].value = to_scalar(left_ee_action)
+                        ee_shared_mem["right"].value = to_scalar(right_ee_action)
 
-            if cfg.visualization:
-                observation, current_arm_q = process_images_and_observations(
-                    tv_img_array, wrist_img_array, tv_img_shape, wrist_img_shape, is_binocular, has_wrist_cam, arm_ctrl
-                )
-                state = np.concatenate((current_arm_q, left_ee_state, right_ee_state))
-                visualization_data(idx, observation, state, action_np, rerun_logger)
+                if cfg.visualization:
+                    observation, current_arm_q = process_images_and_observations(
+                        tv_img_array,
+                        wrist_img_array,
+                        tv_img_shape,
+                        wrist_img_shape,
+                        is_binocular,
+                        has_wrist_cam,
+                        arm_ctrl,
+                    )
+                    state = np.concatenate((current_arm_q, left_ee_state, right_ee_state))
+                    visualization_data(idx, observation, state, action_np, rerun_logger)
 
-            # --- 频率控制 ---
-            elapsed_time = time.perf_counter() - loop_start_time
-            sleep_time = max(0, (1.0 / cfg.frequency) - elapsed_time)
-            time.sleep(sleep_time)
+                # --- 频率控制 ---
+                elapsed_time = time.perf_counter() - loop_start_time
+                sleep_time = max(0, (1.0 / cfg.frequency) - elapsed_time)
+                time.sleep(sleep_time)
+    else:
+        logger_mp.info("Start signal not received. Aborting replay.")
 
     # ===== 步骤7: 清理资源 =====
     cleanup_resources(image_info)

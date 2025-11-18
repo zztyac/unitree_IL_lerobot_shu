@@ -44,16 +44,13 @@ from unitree_sdk2py.idl.std_msgs.msg.dds_ import String_
 
 import logging_mp
 
-# 配置多进程日志记录
 logging_mp.basic_config(level=logging_mp.INFO)
 logger_mp = logging_mp.get_logger(__name__)
 
 # 机器人手臂配置字典
-# 包含不同型号G1机器人的控制器、逆运动学求解器和自由度信息
 ARM_CONFIG = {
     "G1_29": {"controller": G1_29_ArmController, "ik_solver": G1_29_ArmIK, "dof": 14},  # G1-29型号（29自由度身体）
     "G1_23": {"controller": G1_23_ArmController, "ik_solver": G1_23_ArmIK, "dof": 14},  # G1-23型号（23自由度身体）
-    # 可在此添加其他手臂配置
 }
 
 # 末端执行器配置字典

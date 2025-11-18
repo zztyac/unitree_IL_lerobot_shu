@@ -61,14 +61,6 @@ def eval_policy(
     policy: torch.nn.Module,
     dataset: LeRobotDataset,
 ):
-    """
-    在真实机器人上评估策略模型
-    
-    参数:
-        cfg: 评估配置，包含机器人类型、频率、设备等设置
-        policy: 已训练的策略神经网络模型
-        dataset: LeRobot数据集，用于获取初始姿态和任务信息
-    """
     assert isinstance(policy, nn.Module), "Policy must be a PyTorch nn module."
 
     logger_mp.info(f"Arguments: {cfg}")
@@ -77,7 +69,7 @@ def eval_policy(
     if cfg.visualization:
         rerun_logger = RerunLogger()
 
-    policy.reset()  # 重置策略模型，设置为评估模式
+    policy.reset()  
 
     image_info = None
     try:
@@ -205,12 +197,6 @@ def eval_policy(
 
 @parser.wrap()
 def eval_main(cfg: EvalRealConfig):
-    """
-    主评估函数入口
-    
-    参数:
-        cfg: 评估配置参数，通过命令行或配置文件传入
-    """
     logging.info(pformat(asdict(cfg)))
     device = get_safe_torch_device(cfg.policy.device, log=True)
 
@@ -225,7 +211,7 @@ def eval_main(cfg: EvalRealConfig):
 
     # 根据配置和数据集元数据创建策略模型
     policy = make_policy(cfg=cfg.policy, ds_meta=dataset.meta)
-    policy.eval()  # 设置为评估模式
+    policy.eval()  
 
     # 在推理时禁用梯度计算，可选混合精度推理
     with torch.no_grad(), torch.autocast(device_type=device.type) if cfg.policy.use_amp else nullcontext():
